@@ -4,8 +4,17 @@ import logging
 import sys
 import time
 from pathlib import Path
+from typing import TextIO
 
 _FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+
+# Error handlers under which a text stream writes every character somehow.
+# Under any other, a character the stream's encoding lacks raises. That
+# includes "surrogateescape", which is what Windows gives stdout and which
+# only helps with lone surrogates, as well as "strict".
+_NEVER_RAISES = frozenset(
+    {"ignore", "replace", "backslashreplace", "xmlcharrefreplace", "namereplace"}
+)
 
 
 class ReopeningFileHandler(logging.FileHandler):
@@ -86,6 +95,44 @@ class ReopeningFileHandler(logging.FileHandler):
                 pass
 
 
+def _make_tolerant(stream: TextIO | None) -> None:
+    """
+    Stop a text stream raising on a character its encoding lacks.
+
+    The Control Room agent starts a bot with stdout redirected to a file, and
+    Python opens a redirected stdout in the machine's ANSI code page (cp1252
+    on our hosts), not in UTF-8 as it does a real console. A log record
+    holding any other character, such as an arrow scraped from a web page or
+    quoted in a Playwright selector, then raised UnicodeEncodeError inside the
+    console handler: logging printed a "--- Logging error ---" traceback of
+    30 to 40 lines and the record itself never reached the console, which is
+    where the Control Room reads a failed run's error from. So the line went
+    missing exactly when it mattered.
+
+    The stream keeps its encoding and gets the "backslashreplace" error
+    handler, the one Python already gives stderr: a character the encoding
+    lacks is written as its backslash escape and everything else comes out
+    byte for byte as before, so whatever reads the console sees no change in
+    the text it could already read. The same stream serves print(), which
+    stops raising too.
+
+    A stream whose handler already copes is left as its owner set it. One
+    with no reconfigure() (a replacement that is not a TextIOWrapper) cannot
+    be changed and is left alone, as is one that refuses: logging setup must
+    not fail a run over this.
+    """
+    if stream is None or getattr(stream, "errors", None) in _NEVER_RAISES:
+        return
+    reconfigure = getattr(stream, "reconfigure", None)
+    if reconfigure is None:
+        return
+    try:
+        reconfigure(errors="backslashreplace")
+    except (OSError, ValueError):
+        # Closed or detached. The handler will report that for itself.
+        pass
+
+
 def configure(log_file: Path, process_name: str) -> None:
     root = logging.getLogger()
     # Clear any handlers left over from a previous configure() call (e.g. in tests).
@@ -98,6 +145,8 @@ def configure(log_file: Path, process_name: str) -> None:
     file_handler.setFormatter(formatter)
     root.addHandler(file_handler)
 
+    # A redirected stdout cannot write every character: see _make_tolerant.
+    _make_tolerant(sys.stdout)
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setFormatter(formatter)
     root.addHandler(console_handler)

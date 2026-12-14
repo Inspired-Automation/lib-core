@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import io
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,23 @@ def _file_handler() -> ReopeningFileHandler:
 def _kill_stream(handler: ReopeningFileHandler) -> None:
     handler.stream.close()
     handler.stream = _DeadStream()
+
+
+def _redirect_stdout(monkeypatch, errors: str = "surrogateescape") -> io.BytesIO:
+    """
+    Give the test the stdout a bot has under the Control Room on a Windows host.
+
+    The agent redirects the bot's output to a file, so Python opens stdout in the
+    ANSI code page (cp1252) with the "surrogateescape" error handler, under which
+    any character cp1252 lacks raises. Returns the bytes that reach the file.
+
+    Ask for capsys before monkeypatch in a test that uses both, so that stdout is
+    put back before capsys lets go of it.
+    """
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="cp1252", errors=errors, newline="")
+    monkeypatch.setattr(sys, "stdout", stream)
+    return raw
 
 
 @pytest.fixture
@@ -98,6 +117,69 @@ def test_reopen_appends_even_in_write_mode(tmp_path: Path):
     finally:
         handler.close()
     assert log_file.read_text(encoding="utf-8").split() == ["first", "second"]
+
+
+def test_console_writes_a_character_the_code_page_lacks(tmp_path: Path, capsys, monkeypatch):
+    # Job 40636: a Playwright timeout quoting the page's pagination arrow, U+25B7.
+    log_file = tmp_path / "test.log"
+    raw = _redirect_stdout(monkeypatch)
+    configure(log_file, "TestProcess")
+
+    logging.error('Timeout waiting for get_by_role("link", name="\u25b7")')
+
+    lines = raw.getvalue().decode("cp1252").splitlines()
+    assert len(lines) == 1
+    assert " | ERROR | " in lines[0]
+    assert lines[0].endswith('name="\\u25b7")')
+    assert "Logging error" not in capsys.readouterr().err
+    # The log file is UTF-8 and has always held the character itself.
+    assert 'name="\u25b7")' in log_file.read_text(encoding="utf-8")
+
+
+def test_console_text_the_code_page_can_write_is_unchanged(tmp_path: Path, monkeypatch):
+    raw = _redirect_stdout(monkeypatch)
+    configure(tmp_path / "test.log", "TestProcess")
+
+    logging.info("Refund of \u00a312.50 to Zo\u00eb")
+
+    assert raw.getvalue().endswith("Refund of \u00a312.50 to Zo\u00eb\n".encode("cp1252"))
+
+
+def test_print_after_configure_survives_the_same_character(tmp_path: Path, monkeypatch):
+    raw = _redirect_stdout(monkeypatch)
+    configure(tmp_path / "test.log", "TestProcess")
+
+    print("next page \u25b7", flush=True)
+
+    assert raw.getvalue() == b"next page \\u25b7\n"
+
+
+def test_console_error_handler_that_already_copes_is_kept(tmp_path: Path, monkeypatch):
+    raw = _redirect_stdout(monkeypatch, errors="replace")
+    configure(tmp_path / "test.log", "TestProcess")
+
+    logging.info("next page \u25b7")
+
+    assert sys.stdout.errors == "replace"
+    assert raw.getvalue().endswith(b"next page ?\n")
+
+
+def test_stdout_that_cannot_be_reconfigured_does_not_fail_setup(tmp_path: Path, monkeypatch):
+    stream = io.StringIO()
+    assert not hasattr(stream, "reconfigure")
+    monkeypatch.setattr(sys, "stdout", stream)
+
+    configure(tmp_path / "test.log", "TestProcess")
+    logging.info("still logged")
+
+    assert "still logged" in stream.getvalue()
+
+
+def test_closed_stdout_does_not_fail_setup(tmp_path: Path, monkeypatch):
+    _redirect_stdout(monkeypatch)
+    sys.stdout.close()
+
+    configure(tmp_path / "test.log", "TestProcess")
 
 
 def test_configure_twice_does_not_accumulate_handlers(tmp_path: Path):

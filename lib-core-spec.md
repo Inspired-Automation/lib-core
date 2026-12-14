@@ -698,9 +698,9 @@ The library handles all logging setup. Projects just import `logging` and use it
 
 - File handler writes to `<production_root>\<ProcessName>\logs\<YYYY>\<MonthName>\<DD>\<ProcessName>_<YYYYMMDD>_<HHMMSS>_<suffix>.log`, where `<suffix>` is `job<job_id>` when the Control Room supplied a job id (see §3.4) and `p<pid>` otherwise. The suffix keeps concurrent runs of the same bot in separate files: with a job id the name is globally unique; without one, the process id separates two same-second hand runs on a host.
 - The file handler (`ReopeningFileHandler`) survives the share dropping mid-run. A failed write closes the dead handle, reopens the file in append mode and writes the record again. While the file stays unreachable, records are counted rather than written (the console still has them), a reopen is tried at most every 30 seconds so an unreachable share cannot stall every log call, and only the first failure prints a `--- Logging error ---` traceback. When the file is back, a WARNING line records how many lines it is missing. A plain `FileHandler` instead failed every write for the rest of the run.
-- Console handler writes to stdout.
+- Console handler writes to stdout, in whatever encoding stdout has. Under the Control Room that is not UTF-8: the agent redirects a bot's output to a file, and Python opens a redirected stdout in the machine's ANSI code page (cp1252 on our hosts). `configure()` gives stdout the `backslashreplace` error handler before adding the handler, so a character the code page lacks is written as its escape (U+25B7 as `\u25b7`) and the line is kept. Without that, the record raised `UnicodeEncodeError` inside the handler and the console got a `--- Logging error ---` traceback in its place. `print()` shares the stream and gains the same tolerance once `setup()` has run. A stdout whose error handler already copes, or that cannot be reconfigured, is left as it is.
 - Format: `%(asctime)s | %(levelname)s | %(name)s | %(message)s`.
-- Encoding: UTF-8.
+- Log file encoding: UTF-8, so the file always holds the character itself where the console may show an escape.
 - Log root resolution:
   1. `config.yaml`'s `logging.log_root` if set
   2. Default: `<production_root>\<ProcessName>` (computed from team.yaml + process name)

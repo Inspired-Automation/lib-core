@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- A log line holding a character the console's code page lacks is no longer lost from the console. Under the Control Room a bot's stdout is redirected to a file, so Python opens it in the machine's ANSI code page (cp1252 on our hosts) and not in UTF-8 as it does a real console window. A record holding any other character then raised `UnicodeEncodeError` inside the console handler: logging printed a `--- Logging error ---` traceback of 30 to 40 lines in its place and the record itself never reached the console, which is what the Control Room builds a failed run's headline and log tail from. Seen in Control Room job 40636 on 2026-12-14: `logging.exception("Fatal error in %s", ...)` was reporting a Playwright `Locator.click` timeout whose message quoted the page's pagination arrow (U+25B7), and the job page showed logging's own traceback where the bot's ERROR line should have been. `configure()` now gives stdout the `backslashreplace` error handler before it adds the console handler, which is the handler Python already gives stderr, so such a character is written as its escape (`\u25b7`) and the line survives.
+  - The encoding is not changed. Everything the code page can write comes out byte for byte as before, so nothing that reads a bot's console output sees a difference in text it could already read.
+  - `print()` writes to the same stream, so after `setup()` a `print()` of such a character no longer raises `UnicodeEncodeError` either. Before `setup()` it still does.
+  - A stdout whose error handler already copes (`replace`, say, set through `PYTHONIOENCODING`) is left as it was set. One that cannot be reconfigured is left alone, and setup carries on.
+  - The log file is untouched: it is UTF-8 and has always held the character itself.
+
 ## [1.16.0] - 2026-11-01
 
 ### Added
